@@ -106,6 +106,25 @@ class TodoListTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Set the SECRET_KEY"):
                 create_app({"DATABASE": self.database})
 
+    def test_vercel_uses_configured_database_path_and_requires_secret(self):
+        database_path = os.path.join(self.temp_dir.name, "vercel.sqlite3")
+        with patch.dict(
+            os.environ,
+            {
+                "VERCEL": "1",
+                "SECRET_KEY": "vercel-test-key",
+                "DATABASE_PATH": database_path,
+            },
+        ):
+            vercel_app = create_app()
+
+        self.assertEqual(vercel_app.config["DATABASE"], database_path)
+        self.assertTrue(os.path.isfile(database_path))
+
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "Set the SECRET_KEY"):
+                create_app({"DATABASE": self.database})
+
     def test_theme_menu_and_theme_script_are_available(self):
         response = self.client.get("/")
         self.assertIn(b'id="theme-select"', response.data)

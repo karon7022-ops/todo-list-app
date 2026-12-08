@@ -37,3 +37,9 @@ This app can run on **Azure App Service for Linux, F1 (Free)** for a small demo.
 4. Save the settings, restart the Web App, and open its `*.azurewebsites.net` URL.
 
 The app installs Gunicorn and Flask from the root `requirements.txt`. It refuses to start in Azure if `SECRET_KEY` is missing. The SQLite database is suitable only for this small, single-instance demo; use a managed database for a production or multi-instance app. This app has no accounts or per-user task separation, so anyone who can access the site can see and modify the same tasks. Do not use it for private or sensitive tasks.
+
+## Deploy to Vercel (temporary-storage demo)
+
+Vercel detects the Flask `app` in the root `app.py` and installs dependencies from `requirements.txt`. Import this GitHub repository as a Vercel project, then add a `SECRET_KEY` environment variable in the project settings (use a long, random value, and redeploy). No custom build or start command is needed. Static assets are served from `public/static/`.
+
+On Vercel, the default SQLite file is placed at `/tmp/tasks.sqlite3` so the function can start without writing into the read-only deployment bundle. **`/tmp` is ephemeral and not shared durable storage**: tasks can disappear when Vercel replaces a function instance, and requests may reach different instances. Use a managed database and configure its connection before relying on task persistence. This SQLite-backed demo does not provide production-grade shared persistence on Vercel.

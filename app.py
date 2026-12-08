@@ -10,25 +10,32 @@ FILTERS = ("all", "active", "completed")
 
 
 def create_app(test_config=None):
-    app = Flask(__name__)
+    app = Flask(
+        __name__,
+        static_folder="public/static",
+        static_url_path="/static",
+    )
     configured_secret = os.environ.get("SECRET_KEY")
+    is_hosted = bool(os.environ.get("WEBSITE_SITE_NAME") or os.environ.get("VERCEL"))
     if (
         not configured_secret
-        and os.environ.get("WEBSITE_SITE_NAME")
+        and is_hosted
         and not (test_config and test_config.get("SECRET_KEY"))
     ):
-        raise RuntimeError("Set the SECRET_KEY app setting before starting in Azure.")
+        raise RuntimeError("Set the SECRET_KEY environment variable before starting in production.")
 
+    default_database = (
+        "/tmp/tasks.sqlite3"
+        if os.environ.get("VERCEL")
+        else str(Path(app.instance_path) / "tasks.sqlite3")
+    )
     app.config.from_mapping(
         SECRET_KEY=configured_secret or "change-this-secret-key",
-        DATABASE=os.environ.get(
-            "DATABASE_PATH", str(Path(app.instance_path) / "tasks.sqlite3")
-        ),
+        DATABASE=os.environ.get("DATABASE_PATH", default_database),
     )
     if test_config:
         app.config.update(test_config)
 
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     initialize_database(app)
 
