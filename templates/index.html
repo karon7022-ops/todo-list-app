@@ -16,6 +16,7 @@
       <span class="plus-icon" aria-hidden="true">+</span>
     </div>
     <form action="{{ url_for('add_task') }}" method="post" class="task-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="sr-only" for="new-title">Task title</label>
       <input id="new-title" name="title" type="text" maxlength="120" placeholder="e.g. Plan the week ahead" required>
       <label class="sr-only" for="new-description">Description (optional)</label>
@@ -54,6 +55,7 @@
         {% for task in tasks %}
           <li class="task-card {% if task.status == 'Completed' %}is-complete{% endif %}">
             <form action="{{ url_for('toggle_task', task_id=task.id) }}" method="post" class="completion-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="check-button" type="submit" aria-label="{% if task.status == 'Completed' %}Mark {{ task.title }} incomplete{% else %}Mark {{ task.title }} complete{% endif %}">
                 {% if task.status == 'Completed' %}<span aria-hidden="true">✓</span>{% endif %}
               </button>
@@ -66,6 +68,7 @@
             <div class="task-actions">
               <a class="icon-action" href="{{ url_for('edit_task', task_id=task.id) }}" aria-label="Edit {{ task.title }}" title="Edit">✎</a>
               <form action="{{ url_for('delete_task', task_id=task.id) }}" method="post" onsubmit="return confirm('Delete this task?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="icon-action delete-action" type="submit" aria-label="Delete {{ task.title }}" title="Delete">×</button>
               </form>
             </div>

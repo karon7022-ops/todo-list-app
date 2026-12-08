@@ -1,9 +1,10 @@
 import os
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import create_app
+from app import create_app, execute_query
 
 
 class TodoListTests(unittest.TestCase):
@@ -11,7 +12,12 @@ class TodoListTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database = os.path.join(self.temp_dir.name, "test.sqlite3")
         self.app = create_app(
-            {"TESTING": True, "SECRET_KEY": "test-key", "DATABASE": self.database}
+            {
+                "TESTING": True,
+                "SECRET_KEY": "test-key",
+                "DATABASE": self.database,
+                "WTF_CSRF_ENABLED": False,
+            }
         )
         self.client = self.app.test_client()
 
@@ -125,12 +131,88 @@ class TodoListTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Set the SECRET_KEY"):
                 create_app({"DATABASE": self.database})
 
+    def test_vercel_production_requires_durable_database_url(self):
+        with patch.dict(
+            os.environ,
+            {
+                "VERCEL": "1",
+                "VERCEL_ENV": "production",
+                "SECRET_KEY": "vercel-test-key",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Set DATABASE_URL"):
+                create_app({"DATABASE": self.database})
+
+    def test_postgresql_connection_and_placeholders(self):
+        class FakeConnection:
+            def __init__(self):
+                self.statements = []
+
+            def execute(self, statement, parameters=()):
+                self.statements.append((statement, parameters))
+                return self
+
+            def commit(self):
+                pass
+
+            def close(self):
+                pass
+
+        connection = FakeConnection()
+        with patch("app.psycopg.connect", return_value=connection) as connect:
+            postgres_app = create_app(
+                {
+                    "TESTING": True,
+                    "SECRET_KEY": "test-key",
+                    "DATABASE": self.database,
+                    "DATABASE_URL": "postgres://example.invalid/tasks",
+                }
+            )
+            self.assertEqual(
+                connect.call_args.args[0], "postgresql://example.invalid/tasks"
+            )
+            self.assertIn("BIGSERIAL", connection.statements[0][0])
+
+            with postgres_app.app_context():
+                execute_query("SELECT * FROM tasks WHERE id = ?", (12,))
+
+        self.assertEqual(
+            connection.statements[-1],
+            ("SELECT * FROM tasks WHERE id = %s", (12,)),
+        )
+
+    def test_csrf_protects_task_mutations(self):
+        csrf_app = create_app(
+            {
+                "TESTING": True,
+                "SECRET_KEY": "test-key",
+                "DATABASE": self.database,
+                "WTF_CSRF_ENABLED": True,
+            }
+        )
+        client = csrf_app.test_client()
+        response = client.post(
+            "/tasks", data={"title": "Blocked without a token"}
+        )
+        self.assertEqual(response.status_code, 400)
+        page = client.get("/")
+        token = re.search(
+            rb'name="csrf_token" value="([^"]+)"', page.data
+        ).group(1).decode()
+        response = client.post(
+            "/tasks",
+            data={"title": "Allowed with a token", "csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 302)
+
     def test_theme_menu_and_theme_script_are_available(self):
         response = self.client.get("/")
         self.assertIn(b'id="theme-select"', response.data)
         self.assertIn(b'value="system"', response.data)
         self.assertIn(b'value="light"', response.data)
         self.assertIn(b'value="dim"', response.data)
+        self.assertIn(b'name="csrf_token"', response.data)
 
         script = self.client.get("/static/theme.js")
         self.assertEqual(script.status_code, 200)

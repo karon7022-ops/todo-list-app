@@ -8,6 +8,7 @@
   </section>
   <section class="panel edit-panel">
     <form action="{{ url_for('edit_task', task_id=task.id) }}" method="post" class="task-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="title">Task title</label>
       <input id="title" name="title" type="text" maxlength="120" value="{{ task.title }}" required>
       <label for="description">Description <span class="optional">(optional)</span></label>

@@ -3,10 +3,14 @@ import sqlite3
 from pathlib import Path
 
 from flask import Flask, abort, current_app, flash, g, redirect, render_template, request, url_for
+from flask_wtf.csrf import CSRFProtect
+import psycopg
+from psycopg.rows import dict_row
 
 
 TASK_STATUSES = ("Start", "In progress")
 FILTERS = ("all", "active", "completed")
+csrf = CSRFProtect()
 
 
 def create_app(test_config=None):
@@ -24,6 +28,16 @@ def create_app(test_config=None):
     ):
         raise RuntimeError("Set the SECRET_KEY environment variable before starting in production.")
 
+    database_url = os.environ.get("DATABASE_URL")
+    if (
+        os.environ.get("VERCEL")
+        and os.environ.get("VERCEL_ENV") == "production"
+        and not database_url
+    ):
+        raise RuntimeError(
+            "Set DATABASE_URL to a managed PostgreSQL database for Vercel production."
+        )
+
     default_database = (
         "/tmp/tasks.sqlite3"
         if os.environ.get("VERCEL")
@@ -31,13 +45,18 @@ def create_app(test_config=None):
     )
     app.config.from_mapping(
         SECRET_KEY=configured_secret or "change-this-secret-key",
+        DATABASE_URL=database_url,
         DATABASE=os.environ.get("DATABASE_PATH", default_database),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=is_hosted,
     )
     if test_config:
         app.config.update(test_config)
 
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     initialize_database(app)
+    csrf.init_app(app)
 
     @app.teardown_appcontext
     def close_database(_error=None):
@@ -51,21 +70,20 @@ def create_app(test_config=None):
         if selected_filter not in FILTERS:
             abort(400, description="Filter must be all, active, or completed.")
 
-        database = get_database()
         if selected_filter == "active":
-            tasks = database.execute(
+            tasks = execute_query(
                 "SELECT * FROM tasks WHERE status != 'Completed' ORDER BY id DESC"
             ).fetchall()
         elif selected_filter == "completed":
-            tasks = database.execute(
+            tasks = execute_query(
                 "SELECT * FROM tasks WHERE status = 'Completed' ORDER BY id DESC"
             ).fetchall()
         else:
-            tasks = database.execute(
+            tasks = execute_query(
                 "SELECT * FROM tasks ORDER BY id DESC"
             ).fetchall()
 
-        counts = database.execute(
+        counts = execute_query(
             """SELECT COUNT(*) AS total,
                       SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed
                FROM tasks"""
@@ -88,7 +106,7 @@ def create_app(test_config=None):
             return redirect(url_for("index"))
 
         database = get_database()
-        database.execute(
+        execute_query(
             "INSERT INTO tasks (title, description, status) VALUES (?, ?, ?)",
             (title, description, status),
         )
@@ -106,7 +124,7 @@ def create_app(test_config=None):
                 flash(error, "error")
                 return redirect(url_for("edit_task", task_id=task_id))
 
-            get_database().execute(
+            execute_query(
                 "UPDATE tasks SET title = ?, description = ?, status = ? WHERE id = ?",
                 (title, description, status, task_id),
             )
@@ -121,7 +139,7 @@ def create_app(test_config=None):
         task = get_task(task_id)
         new_status = "Start" if task["status"] == "Completed" else "Completed"
         database = get_database()
-        database.execute(
+        execute_query(
             "UPDATE tasks SET status = ? WHERE id = ?", (new_status, task_id)
         )
         database.commit()
@@ -132,7 +150,7 @@ def create_app(test_config=None):
     def delete_task(task_id):
         get_task(task_id)
         database = get_database()
-        database.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        execute_query("DELETE FROM tasks WHERE id = ?", (task_id,))
         database.commit()
         flash("Task deleted.", "success")
         return redirect(url_for("index"))
@@ -142,30 +160,54 @@ def create_app(test_config=None):
 
 def get_database():
     if "database" not in g:
-        g.database = sqlite3.connect(current_app.config["DATABASE"])
-        g.database.row_factory = sqlite3.Row
+        database_url = current_app.config["DATABASE_URL"]
+        if database_url:
+            if database_url.startswith("postgres://"):
+                database_url = "postgresql://" + database_url[len("postgres://"):]
+            g.database = psycopg.connect(database_url, row_factory=dict_row)
+        else:
+            g.database = sqlite3.connect(current_app.config["DATABASE"])
+            g.database.row_factory = sqlite3.Row
     return g.database
 
 
+def execute_query(statement, parameters=()):
+    if current_app.config["DATABASE_URL"]:
+        statement = statement.replace("?", "%s")
+    return get_database().execute(statement, parameters)
+
+
 def initialize_database(app):
-    database = sqlite3.connect(app.config["DATABASE"])
+    if app.config["DATABASE_URL"]:
+        database_url = app.config["DATABASE_URL"]
+        if database_url.startswith("postgres://"):
+            database_url = "postgresql://" + database_url[len("postgres://"):]
+        database = psycopg.connect(database_url)
+        create_statement = """CREATE TABLE IF NOT EXISTS tasks (
+                                  id BIGSERIAL PRIMARY KEY,
+                                  title TEXT NOT NULL,
+                                  description TEXT NOT NULL DEFAULT '',
+                                  status TEXT NOT NULL CHECK (status IN ('Start', 'In progress', 'Completed')),
+                                  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                              )"""
+    else:
+        database = sqlite3.connect(app.config["DATABASE"])
+        create_statement = """CREATE TABLE IF NOT EXISTS tasks (
+                                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                  title TEXT NOT NULL,
+                                  description TEXT NOT NULL DEFAULT '',
+                                  status TEXT NOT NULL CHECK (status IN ('Start', 'In progress', 'Completed')),
+                                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                              )"""
     try:
-        database.execute(
-            """CREATE TABLE IF NOT EXISTS tasks (
-                   id INTEGER PRIMARY KEY AUTOINCREMENT,
-                   title TEXT NOT NULL,
-                   description TEXT NOT NULL DEFAULT '',
-                   status TEXT NOT NULL CHECK (status IN ('Start', 'In progress', 'Completed')),
-                   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-               )"""
-        )
+        database.execute(create_statement)
         database.commit()
     finally:
         database.close()
 
 
 def get_task(task_id):
-    task = get_database().execute(
+    task = execute_query(
         "SELECT * FROM tasks WHERE id = ?", (task_id,)
     ).fetchone()
     if task is None:

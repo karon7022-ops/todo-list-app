@@ -38,8 +38,15 @@ This app can run on **Azure App Service for Linux, F1 (Free)** for a small demo.
 
 The app installs Gunicorn and Flask from the root `requirements.txt`. It refuses to start in Azure if `SECRET_KEY` is missing. The SQLite database is suitable only for this small, single-instance demo; use a managed database for a production or multi-instance app. This app has no accounts or per-user task separation, so anyone who can access the site can see and modify the same tasks. Do not use it for private or sensitive tasks.
 
-## Deploy to Vercel (temporary-storage demo)
+## Deploy to Vercel
 
-Vercel detects the Flask `app` in the root `app.py` and installs dependencies from `requirements.txt`. Import this GitHub repository as a Vercel project, then add a `SECRET_KEY` environment variable in the project settings (use a long, random value, and redeploy). No custom build or start command is needed. Static assets are served from `public/static/`.
+Vercel detects the Flask `app` in the root `app.py` and installs dependencies from `requirements.txt`. Import this GitHub repository as a Vercel project; no custom build or start command is needed. Static assets are served from `public/static/`.
 
-On Vercel, the default SQLite file is placed at `/tmp/tasks.sqlite3` so the function can start without writing into the read-only deployment bundle. **`/tmp` is ephemeral and not shared durable storage**: tasks can disappear when Vercel replaces a function instance, and requests may reach different instances. Use a managed database and configure its connection before relying on task persistence. This SQLite-backed demo does not provide production-grade shared persistence on Vercel.
+In Vercel **Project Settings → Environment Variables**, set:
+
+- `SECRET_KEY`: a long, random secret. Generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"` and paste the output into Vercel. Do not commit it.
+- `DATABASE_URL`: the connection string for a managed PostgreSQL database, such as a Neon PostgreSQL database provisioned for the project. Use its pooled connection URL when the provider offers one, and keep it secret. Set both variables for Production and Preview environments as needed, then redeploy.
+
+Vercel functions do not provide durable local disk. The app supports SQLite for local development and Azure, and uses temporary `/tmp` SQLite storage for Vercel previews without `DATABASE_URL`. **Vercel production refuses to start without `DATABASE_URL`**, preventing tasks from silently being stored on ephemeral disk. PostgreSQL tasks persist across function instances and deploys. The app still has no accounts or per-user task separation, so anyone who can access the site can see and modify its shared task list; do not store private or sensitive tasks.
+
+All task-changing forms use CSRF protection. If a deployment still returns a 500 error, inspect the Vercel project's Runtime Logs; the error page alone does not include the underlying exception.
